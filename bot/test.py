@@ -1,0 +1,37 @@
+"""가짜 가격으로 하루하루 돌려서 기록이 맞는지 확인해요."""
+import json,sys,tempfile,shutil,math
+from pathlib import Path
+from datetime import datetime,timedelta,timezone
+sys.path.insert(0,str(Path(__file__).parent)); import core,run
+T=Path(tempfile.mkdtemp()); (T/'data').mkdir(); shutil.copy(Path(__file__).parent.parent/'data/plan.json',T/'data'); run.DATA=T/'data'
+days=[];d=datetime(2025,1,1)
+while d<datetime(2027,6,1):
+    if d.weekday()<5: days.append(f'{d:%Y%m%d}')
+    d+=timedelta(days=1)
+def px(c,k): s=sum(map(ord,c)); return (1300 if c=='KRW=X' else 100+s%50)*(1+.0004*k*(1 if s%3 else -.5)+.03*math.sin(k/9+s))
+NOW=[None]; split={'TQQQ':'20270115'}
+def fetch(c,y):
+    mk='KR' if core.market(c)=='KR' else 'US'; t=core.local(NOW[0],mk); lim=f'{t:%Y%m%d}' if (t.hour,t.minute)>=((9,0) if mk=='KR' else (9,30)) else f'{t-timedelta(days=1):%Y%m%d}'
+    rows=[]; sp=split.get(c); done=sp and lim>=sp
+    for k,q in enumerate(days):
+        if q<=lim: f=.5 if done else 1; rows.append((q,px(c,k)*f*.999,px(c,k)*f,px(c,k)*f))
+    return {'rows':rows,'now':None,'divs':{},'splits':{sp:2.0} if done else {}}
+t=datetime(2026,12,24,17,0,tzinfo=timezone.utc); prev=None;n=0
+while t<datetime(2027,5,20,tzinfo=timezone.utc):
+    if t.weekday()<5:
+        NOW[0]=t; v=run.main(fetch,t); n+=1
+        assert abs(v['total']-v['cash']-sum(p['value'] for p in v['positions']))<1
+        if prev: assert abs(v['total']/prev-1)<.12,(t,prev,v['total'])
+        prev=v['total']
+        for o in v['orders']:
+            if o.get('fill'):
+                assert o['fill']['date']>=o['session']; at=datetime.fromisoformat(o['at']).replace(tzinfo=core.KST).astimezone(timezone.utc); assert o['session']==core.first_session(at,core.market(o['code']))
+    t+=timedelta(minutes=30) if n%7 else timedelta(hours=5)
+b=json.loads((T/'data/book.json').read_text()); qs=[o for o in b['orders'] if o.get('fill')]
+assert all(s['cash']>-1 for s in b['sleeves'].values()),b['sleeves']; assert len({o['id'] for o in b['orders']})==len(b['orders'])
+print('실행',n,'체결',len(qs),'분기',b['quarter'],'최종',round(v['total']),'기준',v['bench']); 
+plan=json.loads((T/'data/plan.json').read_text()); plan['sleeves']=plan['sleeves'][:2]; (T/'data/plan.json').write_text(json.dumps(plan))
+for i in range(200):
+    t+=timedelta(hours=3)
+    if t.weekday()<5: NOW[0]=t; w=run.main(fetch,t)
+b=json.loads((T/'data/book.json').read_text()); assert 'kospi' not in b['sleeves']; assert abs(w['total']/v['total']-1)<.3; print('전략 빼기 OK',round(w['total'])); print((T/'README.md').read_text()[:900]); print('BOT OK')

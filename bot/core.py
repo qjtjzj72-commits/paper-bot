@@ -165,19 +165,22 @@ def value(sl, prices, fx):
 
 
 def corporate(state, book, today):
-    """주식 분할과 배당을 반영해요."""
-    last = state["events"] or today
-    for sl in state["sleeves"].values():
-        for c, h in sl["pos"].items():
-            for d, x in book[c]["splits"].items():
-                if last < d <= today and h["since"] < d:
-                    h["qty"] = h["qty"] * x
-            for d, a in book[c]["divs"].items():
-                if last < d <= today and h["since"] < d:
+    """주식 분할과 배당을 한 번씩만 반영해요. 체결보다 먼저 해요."""
+    seen = state["events"] = state["events"] or []
+    for sid, sl in state["sleeves"].items():
+        for c, h in list(sl["pos"].items()):
+            for d, x in sorted(book[c]["splits"].items()):
+                key = f"{sid}-{c}-split-{d}"
+                if h["since"] < d <= today and key not in seen:
+                    h["qty"] = round(h["qty"] * x, 6)
+                    seen.append(key)
+            for d, a in sorted(book[c]["divs"].items()):
+                key = f"{sid}-{c}-div-{d}"
+                if h["since"] < d <= today and key not in seen:
                     got = h["qty"] * a * (fx_on(book, d) if market(c) == "US" else 1) * (1 - DIV_TAX[market(c)])
                     sl["cash"] += got
                     state["dividends"] += got
-    state["events"] = max(last, today)
+                    seen.append(key)
 
 
 def decide(state, plan, book, now):
@@ -188,9 +191,15 @@ def decide(state, plan, book, now):
         mk = market(s["params"].get("code") or s["params"]["pool"][0])
         key = s["params"].get("signal") or next(iter(s["params"]["signals"].values()))
         days = [r[0] for r in book[key]["rows"] if finished(r[0], now, mk)]
-        if not days or (sl["decided"] and days[-1] <= sl["decided"]) or any(o["sleeve"] == s["id"] and not o.get("fill") for o in state["orders"]):
+        if not days or (sl["decided"] and days[-1] <= sl["decided"]):
             continue
         day = days[-1]
+        waiting = [o for o in state["orders"] if o["sleeve"] == s["id"] and not o.get("fill")]
+        if waiting:
+            if min(o["session"] for o in waiting) <= f"{local(now, mk):%Y%m%d}" and first_session(now, mk) > min(o["session"] for o in waiting):
+                continue   # 장은 열렸는데 아직 시가가 안 들어왔어요. 체결부터 해요
+            state["orders"] = [o for o in state["orders"] if o not in waiting]   # 체결 전에 새 종가가 나오면 새 종가로 다시 판단해요
+            sl["memo"]["force"] = True
         fx = fx_on(book, day)
         px = {c: price_on(book, c, day, "close")[2] for c in set(sl["pos"]) | {o for o in [s["params"].get("code")] if o} | set(s["params"].get("pool") or [])}
         total = value(sl, px, fx)
@@ -263,6 +272,23 @@ def settle(state, book):
         o["fill"] = f
         done.append(o)
     return done
+
+
+def retire(state, plan, now):
+    """계획에서 빠진 전략은 모두 팔고, 남은 돈을 다른 전략에 나눠 줘요."""
+    keep = {s["id"]: s["weight"] for s in plan["sleeves"]}
+    for sid in [k for k in state["sleeves"] if k not in keep]:
+        sl = state["sleeves"][sid]
+        state["orders"] = [o for o in state["orders"] if o.get("fill") or o["sleeve"] != sid or o["target"] == 0]
+        for c, h in sl["pos"].items():
+            if not any(o["code"] == c and o["sleeve"] == sid and not o.get("fill") for o in state["orders"]):
+                state["orders"].append({"id": f"{sid}-end-{c}-{now:%Y%m%d}", "at": now.astimezone(KST).strftime("%Y-%m-%dT%H:%M:%S"), "sleeve": sid, "code": c, "name": h["name"], "side": "sell",
+                                        "target": 0, "session": first_session(now, market(c)), "reason": "이 전략을 더 쓰지 않기로 해서 모두 팔아요."})
+        if not sl["pos"]:
+            for k, w in keep.items():
+                state["sleeves"].setdefault(k, {"cash": 0.0, "pos": {}, "memo": {}, "decided": None})["cash"] += sl["cash"] * w / sum(keep.values())
+                state["sleeves"][k]["memo"]["force"] = True
+            del state["sleeves"][sid]
 
 
 def quarterly(state, plan, book, today, prices, fx):

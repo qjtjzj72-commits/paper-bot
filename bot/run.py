@@ -1,0 +1,130 @@
+"""GitHub가 장중에 30분마다 실행해요. 가격을 받아 체결하고, 끝난 장이 있으면 판단하고, 기록을 남겨요."""
+import json
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import core
+
+DATA = Path(__file__).parent.parent / "data"
+read = lambda n, d: json.loads((DATA / n).read_text(encoding="utf-8")) if (DATA / n).exists() else d
+
+
+def write(name, x):
+    tmp = DATA / (name + ".tmp")
+    tmp.write_text(json.dumps(x, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, DATA / name)
+
+
+def trading_day(now):
+    """기록에 쓰는 날짜. 한국 장과 그날 밤 미국 장을 같은 날로 묶어요."""
+    d = now.astimezone(core.KST) - timedelta(hours=7)
+    while d.weekday() > 4:
+        d -= timedelta(days=1)
+    return f"{d:%Y%m%d}"
+
+
+def main(fetch=core.fetch, now=None):
+    now, plan, state = now or datetime.now(timezone.utc), read("plan.json", None), read("book.json", None)
+    if not state:
+        state = core.new_book(plan, now.astimezone(core.KST).strftime("%Y-%m-%dT%H:%M:%S"))
+    codes = {"KRW=X", "SPY", "QQQ"} | {c for sl in state["sleeves"].values() for c in sl["pos"]} | {o["code"] for o in state["orders"] if not o.get("fill")}
+    for s in plan["sleeves"]:
+        p = s["params"]
+        codes |= {p[k] for k in ("signal", "code") if p.get(k)} | set(p.get("pool") or []) | set((p.get("signals") or {}).values())
+    started = datetime.fromisoformat(state["start"]).replace(tzinfo=core.KST)
+    years, book, errors = max(2, (now - started).days / 365 + 1), {}, []
+    for c in sorted(codes):
+        try:
+            book[c] = fetch(c, years)
+        except Exception as exc:
+            errors.append(f"{c} 가격을 받지 못했어요 ({type(exc).__name__})")
+    if errors:   # 가격이 하나라도 비면 잘못 판단할 수 있어서, 아무것도 하지 않고 다음 차례를 기다려요
+        view = read("state.json", {})
+        view.update(errors=errors, checked=now.astimezone(core.KST).strftime("%Y-%m-%dT%H:%M:%S"))
+        write("state.json", view)
+        print(errors)
+        return view
+    today = f"{core.local(now, 'US'):%Y%m%d}"
+    core.corporate(state, book, today)
+    done = core.settle(state, book)
+    held = {c for sl in state["sleeves"].values() for c in sl["pos"]}
+    px, fx = {c: book[c]["rows"][-1][2] for c in book}, book["KRW=X"]["rows"][-1][2]
+    core.retire(state, plan, now)
+    core.quarterly(state, plan, book, trading_day(now), px, fx)
+    errors += core.decide(state, plan, book, now)
+
+    # --- 보여줄 내용 ---
+    names = {}
+    for o in state["orders"]:
+        names[o["code"]] = o["name"]
+    parts = {k: core.value(sl, px, fx) for k, sl in state["sleeves"].items()}
+    total, cash = sum(parts.values()), sum(sl["cash"] for sl in state["sleeves"].values())
+    state["peak"] = max(state["peak"], total)
+    state["mdd"] = min(state["mdd"], total / state["peak"] - 1)
+    daily = state.setdefault("daily", {})
+    daily[trading_day(now)] = {"v": round(total), "s": {k: round(v) for k, v in parts.items()}}
+    ticks = state.setdefault("ticks", [])
+    ticks.append([now.astimezone(core.KST).strftime("%Y-%m-%dT%H:%M"), round(total)])
+    state["ticks"] = ticks[-600:]
+    first = core.first_session(started.astimezone(timezone.utc), "US")
+
+    def bench(code):
+        rows = book[code]["rows"]
+        base = next((r for r in rows if r[0] >= first), None)
+        if not base:
+            return lambda d: state["seed"]
+        zero = base[1] * base[3] / base[2] * core.fx_on(book, base[0])
+
+        def at(d):
+            r = core.price_on(book, code, d, "close")
+            return state["seed"] * r[3] * core.fx_on(book, d) / zero if d >= base[0] and r else state["seed"]
+        return at
+    marks = {c: bench(c) for c in ("SPY", "QQQ")}
+    series = [{"d": d, "v": daily[d]["v"], **{c: round(marks[c](d)) for c in marks}} for d in sorted(daily)]
+    positions = []
+    for c in sorted(held | {c for sl in state["sleeves"].values() for c in sl["pos"]}):
+        rate = fx if core.market(c) == "US" else 1
+        qty = sum(sl["pos"][c]["qty"] for sl in state["sleeves"].values() if c in sl["pos"])
+        cost = sum(sl["pos"][c]["cost"] for sl in state["sleeves"].values() if c in sl["pos"])
+        if qty:
+            v = qty * px[c] * rate
+            positions.append({"code": c, "name": names.get(c, c), "qty": round(qty, 4), "price": px[c], "avg": cost / qty / rate, "value": v, "gain": v - cost, "rate": v / cost - 1, "weight": v / total * 100})
+    sold = [o for o in state["orders"] if o["side"] == "sell" and (o.get("fill") or {}).get("qty")]
+    view = {"seed": state["seed"], "start": state["start"], "total": total, "rate": total / state["seed"] - 1, "cash": cash, "cash_weight": cash / total * 100, "realized": state["realized"], "fees": state["fees"],
+            "dividends": state["dividends"], "mdd": state["mdd"], "win": [sum(o["fill"]["gain"] > 0 for o in sold), len(sold)], "bench": {c: marks[c](trading_day(now)) / state["seed"] - 1 for c in marks},
+            "series": series, "ticks": state["ticks"], "positions": sorted(positions, key=lambda p: -p["value"]), "orders": list(reversed(state["orders"][-400:])),
+            "sleeves": [{"id": s["id"], "name": s["name"], "weight": s["weight"] * 100, "value": parts.get(s["id"], 0), "now": state["sleeves"][s["id"]]["memo"].get("why", ""), "day": state["sleeves"][s["id"]]["memo"].get("day"),
+                         "held": [names.get(c, c) for c in state["sleeves"][s["id"]]["pos"]]} for s in plan["sleeves"]],
+            "strategy": [{**plan["strategy"], "at": plan["strategy"].get("at") or state["start"]}] + plan.get("history", []), "notes": list(reversed(read("notes.json", []))), "errors": errors,
+            "at": now.astimezone(core.KST).strftime("%Y-%m-%dT%H:%M:%S"), "checked": now.astimezone(core.KST).strftime("%Y-%m-%dT%H:%M:%S")}
+    write("book.json", state)
+    write("state.json", view)
+    (DATA.parent / "README.md").write_text(readme(view), encoding="utf-8")
+    print(f"평가금액 {total:,.0f}원, 체결 {len(done)}건, 대기 {sum(not o.get('fill') for o in state['orders'])}건", errors)
+    return view
+
+
+def readme(v):
+    pc = lambda x: f"{x * 100:+.1f}%"
+    st = v["strategy"][0]
+    out = ["# Claude 모의투자", "", "가상의 돈 3,000만 원을 정해진 규칙으로 운용하는 기록이에요. 진짜 돈이 아니고, 실제 주문은 나가지 않아요. 투자 권유도 아니에요.", "",
+           f"**{v['at'][:16].replace('T', ' ')} 기준** (한국시간)", "", "| 평가금액 | 수익률 | S&P500을 샀다면 | 나스닥100을 샀다면 | 최대 하락 |", "|---|---|---|---|---|",
+           f"| {v['total']:,.0f}원 | {pc(v['rate'])} | {pc(v['bench']['SPY'])} | {pc(v['bench']['QQQ'])} | {v['mdd'] * 100:.1f}% |", "", f"## 지금 전략: {st['name']}", "", st["summary"], ""]
+    out += [f"- {x}" for x in st["how"]] + ["", "## 전략별 지금 상태", "", "| 전략 | 금액 | 지금 판단 |", "|---|---|---|"]
+    out += [f"| {s['name']} | {s['value']:,.0f}원 | {s['now']} |" for s in v["sleeves"]]
+    if v["positions"]:
+        out += ["", "## 갖고 있는 종목", "", "| 종목 | 수량 | 평가금액 | 비중 | 손익 |", "|---|---|---|---|---|"] + [f"| {p['name']} ({p['code']}) | {p['qty']:,.0f} | {p['value']:,.0f}원 | {p['weight']:.1f}% | {pc(p['rate'])} |" for p in v["positions"]]
+    out += ["", "## 최근 거래", ""]
+    for o in v["orders"][:15]:
+        f, side = o.get("fill"), "매수" if o["side"] == "buy" else "매도"
+        what = f"{f['date']} 체결, {f['qty']:,.0f}주, {f['amount']:,.0f}원" if f and f["qty"] else (f"{f['date']} {f['note']}" if f else f"다음 장 시가에 체결 예정, 목표 비중 {o['target'] * 100:.0f}%")
+        out.append(f"- **{side} {o['name']}** ({what})<br>{o['reason']}")
+    out += ["", "---", "", "체결은 판단한 뒤 처음 열리는 장의 시가로 계산해요. 수수료는 해외 0.25%, 국내 0.015%이고, 배당은 세금을 떼고 더해요. 양도소득세와 현금 이자는 넣지 않았어요. 가격 출처는 Yahoo Finance예요.", ""]
+    return "\n".join(out)
+
+
+if __name__ == "__main__":
+    main()

@@ -20,7 +20,7 @@ while t<end:
             now=t+timedelta(hours=h); u=core.local(now,'US'); us=f'{u:%Y%m%d}' if (u.hour,u.minute)>=(9,30) else f'{u-timedelta(days=1):%Y%m%d}'; kr=f'{core.local(now,"KR"):%Y%m%d}' if h==8 else f'{t:%Y%m%d}'
             b=view(us,kr)
             if any(len(b[c]['rows'])<130 for c in codes): continue
-            today=max(us,kr); core.settle(st,b); core.corporate(st,b,us)
+            today=max(us,kr); core.corporate(st,b,us); core.settle(st,b)
             held={c for s in st['sleeves'].values() for c in s['pos']}; px={c:b[c]['rows'][-1][2] for c in held}; fx=core.fx_on(b,us)
             core.quarterly(st,plan,b,today,px,fx); core.decide(st,plan,b,now)
             v=sum(core.value(s,px,fx) for s in st['sleeves'].values())
