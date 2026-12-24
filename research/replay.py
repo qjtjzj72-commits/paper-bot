@@ -3,7 +3,7 @@ import sys,json,math,copy; sys.path.insert(0,'bot')
 import core
 from datetime import datetime,timedelta,timezone
 plan=json.load(open('data/plan.json')); codes=['QQQ','TQQQ','SMH','SOXL','SPY','UPRO','GLD','TLT','069500','122630','KRW=X']
-full={c:core.fetch(c,17) for c in codes}
+full={c:{**core.fetch(c,17),'splits':{}} for c in codes}   # 지난 가격에는 분할이 이미 반영돼 있어서, 여기서는 분할을 또 곱하면 안 돼요
 class Cut(dict): pass
 def view(day_us,day_kr):
     b={}

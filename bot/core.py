@@ -103,7 +103,7 @@ def s_voltarget(p, book, day, now, memo, fresh):
     memo["info"] = f"{p['signal_name']} 최근 {p['window']}일 흔들림이 1년 기준 {v / p['lever'] * 100:.0f}%예요. {p['lever']}배 상품이라 비중 {want * 100:.0f}%가 알맞아요."
     if not fresh and abs(want - have) <= p["gap"]:
         return None, f"지금 비중 {have * 100:.0f}%와 차이가 작아서 그대로 둬요."
-    return {p["code"]: want}, f"{memo['info']} {'처음 사요' if fresh else ('흔들림이 줄어서 늘려요' if want > have else '흔들림이 커져서 줄여요')}."
+    return {p["code"]: want}, f"{memo['info']} {'비중을 여기에 맞춰요' if fresh else ('흔들림이 줄어서 늘려요' if want > have else '흔들림이 커져서 줄여요')}."
 
 
 def s_momentum(p, book, day, now, memo, fresh):
@@ -119,7 +119,7 @@ def s_momentum(p, book, day, now, memo, fresh):
     memo["month"] = day[:6]
     best = [c for c in order[:p["top"]] if score[c] > 0]
     want = {c: min(1 / p["top"], p["target"] / p["top"] / vol(closes(book, c, day, 21))) for c in best}
-    return want, memo["info"] + ". " + (f"그래서 {', '.join(p['names'][c] for c in best)}을(를) 골랐어요." if best else "오르는 게 없어서 전부 현금으로 둬요.")
+    return want, memo["info"] + ". " + (f"그래서 고른 것: {', '.join(p['names'][c] for c in best)}." if best else "오르는 게 없어서 전부 현금으로 둬요.")
 
 
 def prev_month(day):
