@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131 Safari/537.36"}
 FEE = {"US": 0.0025, "KR": 0.00015}
+PARK = "488770"
 DIV_TAX = {"US": 0.15, "KR": 0.154}
 KST = timezone(timedelta(hours=9))
 
@@ -181,6 +182,24 @@ def corporate(state, book, today):
                     sl["cash"] += got
                     state["dividends"] += got
                     seen.append(key)
+
+
+def interest(state, book, now):
+    """쉬는 현금에는 국내 단기금리 ETF(KODEX 머니마켓액티브)의 실제 수익률만큼 이자를 붙여요. 장이 끝난 날마다 한 번만 해요."""
+    rows = [r for r in (book.get(PARK) or {"rows": []})["rows"] if finished(r[0], now, "KR")]
+    if not rows:
+        return
+    mark = state.get("park")
+    if mark and rows[-1][0] > mark:
+        old = next((r for r in reversed(rows) if r[0] <= mark), None)
+        rate = rows[-1][3] / old[3] - 1 if old else 0
+        if 0 < rate < 0.02:
+            for sl in state["sleeves"].values():
+                got = max(0.0, sl["cash"]) * rate
+                sl["cash"] += got
+                state["interest"] = state.get("interest", 0.0) + got
+    if not mark or rows[-1][0] > mark:
+        state["park"] = rows[-1][0]
 
 
 def decide(state, plan, book, now):

@@ -30,7 +30,7 @@ def main(fetch=core.fetch, now=None):
     now, plan, state = now or datetime.now(timezone.utc), read("plan.json", None), read("book.json", None)
     if not state:
         state = core.new_book(plan, now.astimezone(core.KST).strftime("%Y-%m-%dT%H:%M:%S"))
-    codes = {"KRW=X", "SPY", "QQQ"} | {c for sl in state["sleeves"].values() for c in sl["pos"]} | {o["code"] for o in state["orders"] if not o.get("fill")}
+    codes = {"KRW=X", "SPY", "QQQ", core.PARK} | {c for sl in state["sleeves"].values() for c in sl["pos"]} | {o["code"] for o in state["orders"] if not o.get("fill")}
     for s in plan["sleeves"]:
         p = s["params"]
         codes |= {p[k] for k in ("signal", "code") if p.get(k)} | set(p.get("pool") or []) | set((p.get("signals") or {}).values())
@@ -48,6 +48,7 @@ def main(fetch=core.fetch, now=None):
         print(errors)
         return view
     today = f"{core.local(now, 'US'):%Y%m%d}"
+    core.interest(state, book, now)
     core.corporate(state, book, today)
     done = core.settle(state, book)
     held = {c for sl in state["sleeves"].values() for c in sl["pos"]}
@@ -94,7 +95,7 @@ def main(fetch=core.fetch, now=None):
             positions.append({"code": c, "name": names.get(c, c), "qty": round(qty, 4), "price": px[c], "avg": cost / qty / rate, "value": v, "gain": v - cost, "rate": v / cost - 1, "weight": v / total * 100})
     sold = [o for o in state["orders"] if o["side"] == "sell" and (o.get("fill") or {}).get("qty")]
     view = {"seed": state["seed"], "start": state["start"], "total": total, "rate": total / state["seed"] - 1, "cash": cash, "cash_weight": cash / total * 100, "realized": state["realized"], "fees": state["fees"],
-            "dividends": state["dividends"], "mdd": state["mdd"], "win": [sum(o["fill"]["gain"] > 0 for o in sold), len(sold)], "bench": {c: marks[c](trading_day(now)) / state["seed"] - 1 for c in marks},
+            "dividends": state["dividends"], "interest": state.get("interest", 0.0), "mdd": state["mdd"], "win": [sum(o["fill"]["gain"] > 0 for o in sold), len(sold)], "bench": {c: marks[c](trading_day(now)) / state["seed"] - 1 for c in marks},
             "series": series, "ticks": state["ticks"], "positions": sorted(positions, key=lambda p: -p["value"]), "orders": list(reversed(state["orders"][-400:])),
             "sleeves": [{"id": s["id"], "name": s["name"], "weight": s["weight"] * 100, "value": parts.get(s["id"], 0), "now": state["sleeves"][s["id"]]["memo"].get("why", ""), "day": state["sleeves"][s["id"]]["memo"].get("day"),
                          "held": [names.get(c, c) for c in state["sleeves"][s["id"]]["pos"]]} for s in plan["sleeves"]],
@@ -122,7 +123,7 @@ def readme(v):
         f, side = o.get("fill"), "매수" if o["side"] == "buy" else "매도"
         what = f"{f['date']} 체결, {f['qty']:,.0f}주, {f['amount']:,.0f}원" if f and f["qty"] else (f"{f['date']} {f['note']}" if f else f"다음 장 시가에 체결 예정, 목표 비중 {o['target'] * 100:.0f}%")
         out.append(f"- **{side} {o['name']}** ({what})<br>{o['reason']}")
-    out += ["", "---", "", "체결은 판단한 뒤 처음 열리는 장의 시가로 계산해요. 수수료는 해외 0.25%, 국내 0.015%이고, 배당은 세금을 떼고 더해요. 양도소득세와 현금 이자는 넣지 않았어요. 가격 출처는 Yahoo Finance예요.", ""]
+    out += ["", "---", "", "체결은 판단한 뒤 처음 열리는 장의 시가로 계산해요. 수수료는 해외 0.25%, 국내 0.015%이고, 배당은 세금을 떼고 더해요. 쉬는 현금에는 국내 단기금리 ETF의 실제 수익률만큼 이자를 붙여요. 양도소득세는 넣지 않았어요. 가격 출처는 Yahoo Finance예요.", ""]
     return "\n".join(out)
 
 
