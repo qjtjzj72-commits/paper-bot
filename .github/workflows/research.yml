@@ -1,7 +1,7 @@
 name: research
 on:
   push:
-    paths: ['research/*.py']
+    paths: ["research/*.py", "bot/core.py"]
   workflow_dispatch:
 permissions:
   contents: write
@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: pip install -q numpy
-      - run: python3 research/round2.py
+      - run: python3 research/replay.py
       - run: |
           git config user.name paper-bot
           git config user.email paper-bot@users.noreply.github.com
