@@ -20,10 +20,37 @@ def write(name, x):
 
 def trading_day(now):
     """기록에 쓰는 날짜. 한국 장과 그날 밤 미국 장을 같은 날로 묶어요."""
-    d = now.astimezone(core.KST) - timedelta(hours=7)
+    d = now.astimezone(core.KST) - timedelta(hours=8, minutes=30)
     while d.weekday() > 4:
         d -= timedelta(days=1)
     return f"{d:%Y%m%d}"
+
+
+def diary(state, plan, day, book, parts, total, marks):
+    """그날의 매매 일지. 장이 열려 있는 동안에는 같은 날의 일지를 새로 쓰고, 날이 바뀌면 다시 고치지 않아요."""
+    if not any(book[c]["rows"][-1][0] == day or any(r[0] == day for r in book[c]["rows"][-5:]) for c in ("QQQ", core.PARK)):
+        return   # 두 나라 모두 쉬는 날
+    pc = lambda x: f"{x * 100:+.2f}%"
+    before = [d for d in sorted(state["daily"]) if d < day]
+    last = state["daily"][before[-1]]["v"] if before else state["seed"]
+    out = [f"**{int(day[4:6])}월 {int(day[6:])}일 매매 일지** (프로그램이 자동으로 적었어요)",
+           f"평가금액은 {total:,.0f}원이고 하루 전보다 {pc(total / last - 1)}예요. 시작한 뒤로는 {pc(total / state['seed'] - 1)}이고, 같은 기간 S&P500은 {pc(marks['SPY'](day) / state['seed'] - 1)}, 나스닥100은 {pc(marks['QQQ'](day) / state['seed'] - 1)}예요."]
+    trades = [o for o in state["orders"] if (o.get("fill") or {}).get("date") == day and o["fill"]["qty"]]
+    for o in trades:
+        f = o["fill"]
+        price = f"${f['price']:,.2f}" if core.market(o["code"]) == "US" else f"{f['price']:,.0f}원"
+        out.append(f"- **{'샀어요' if o['side'] == 'buy' else '팔았어요'}:** {o['name']} {f['qty']:,.0f}주를 {price}에, 모두 {f['amount']:,.0f}원" + (f" (손익 {f['gain']:+,.0f}원, {pc(f['rate'])})" if "gain" in f else "") + f". {o['reason']}")
+    if not trades:
+        out.append("- **거래:** 없었어요.")
+    for s in plan["sleeves"]:
+        memo = state["sleeves"][s["id"]]["memo"]
+        if memo.get("why"):
+            out.append(f"- **{s['name']}** ({int(memo['day'][4:6])}월 {int(memo['day'][6:])}일 종가 기준): {memo['why']}")
+    wait = [o for o in state["orders"] if not o.get("fill")]
+    if wait:
+        out.append("- **다음 장 시가에 할 일:** " + ", ".join(f"{o['name']} {'사기' if o['side'] == 'buy' else '팔기'} (비중 {o['target'] * 100:.0f}%로)" for o in wait))
+    rows = state.setdefault("diary", {})
+    rows[day] = {"id": f"day-{day}", "at": state["ticks"][-1][0] + ":00", "text": "\n".join(out)}
 
 
 def main(fetch=core.fetch, now=None):
@@ -84,6 +111,8 @@ def main(fetch=core.fetch, now=None):
             return state["seed"] * r[3] * core.fx_on(book, d) / zero if d >= base[0] and r else state["seed"]
         return at
     marks = {c: bench(c) for c in ("SPY", "QQQ")}
+    diary(state, plan, trading_day(now), book, parts, total, marks)
+    notes = sorted(read("notes.json", []) + list(state.get("diary", {}).values())[-120:], key=lambda n: n["at"], reverse=True)
     series = [{"d": d, "v": daily[d]["v"], **{c: round(marks[c](d)) for c in marks}} for d in sorted(daily)]
     positions = []
     for c in sorted(held | {c for sl in state["sleeves"].values() for c in sl["pos"]}):
@@ -99,7 +128,7 @@ def main(fetch=core.fetch, now=None):
             "series": series, "ticks": state["ticks"], "positions": sorted(positions, key=lambda p: -p["value"]), "orders": list(reversed(state["orders"][-400:])),
             "sleeves": [{"id": s["id"], "name": s["name"], "weight": s["weight"] * 100, "value": parts.get(s["id"], 0), "now": state["sleeves"][s["id"]]["memo"].get("why", ""), "day": state["sleeves"][s["id"]]["memo"].get("day"),
                          "held": [names.get(c, c) for c in state["sleeves"][s["id"]]["pos"]]} for s in plan["sleeves"]],
-            "strategy": [{**plan["strategy"], "at": plan["strategy"].get("at") or state["start"]}] + plan.get("history", []), "notes": list(reversed(read("notes.json", []))), "errors": errors,
+            "strategy": [{**plan["strategy"], "at": plan["strategy"].get("at") or state["start"]}] + plan.get("history", []), "notes": notes, "errors": errors,
             "at": now.astimezone(core.KST).strftime("%Y-%m-%dT%H:%M:%S"), "checked": now.astimezone(core.KST).strftime("%Y-%m-%dT%H:%M:%S")}
     write("book.json", state)
     write("state.json", view)
@@ -118,6 +147,9 @@ def readme(v):
     out += [f"| {s['name']} | {s['value']:,.0f}원 | {s['now']} |" for s in v["sleeves"]]
     if v["positions"]:
         out += ["", "## 갖고 있는 종목", "", "| 종목 | 수량 | 평가금액 | 비중 | 손익 |", "|---|---|---|---|---|"] + [f"| {p['name']} ({p['code']}) | {p['qty']:,.0f} | {p['value']:,.0f}원 | {p['weight']:.1f}% | {pc(p['rate'])} |" for p in v["positions"]]
+    out += ["", "## 운용 일지", ""]
+    for n in v["notes"][:4]:
+        out += [f"### {n['at'][:10]}", "", n["text"].replace("\n- ", "\n\n- ", 1), ""]
     out += ["", "## 최근 거래", ""]
     for o in v["orders"][:15]:
         f, side = o.get("fill"), "매수" if o["side"] == "buy" else "매도"

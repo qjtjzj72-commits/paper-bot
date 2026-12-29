@@ -103,7 +103,7 @@ def s_voltarget(p, book, day, now, memo, fresh):
     have = now.get(p["code"], 0)
     memo["info"] = f"{p['signal_name']} 최근 {p['window']}일 흔들림이 1년 기준 {v / p['lever'] * 100:.0f}%예요. {p['lever']}배 상품이라 비중 {want * 100:.0f}%가 알맞아요."
     if not fresh and abs(want - have) <= p["gap"]:
-        return None, f"지금 비중 {have * 100:.0f}%와 차이가 작아서 그대로 둬요."
+        return None, f"{memo['info']} 지금 비중 {have * 100:.0f}%와 차이가 작아서 그대로 둬요."
     return {p["code"]: want}, f"{memo['info']} {'비중을 여기에 맞춰요' if fresh else ('흔들림이 줄어서 늘려요' if want > have else '흔들림이 커져서 줄여요')}."
 
 

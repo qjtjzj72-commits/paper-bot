@@ -29,7 +29,7 @@ while t<datetime(2027,5,20,tzinfo=timezone.utc):
     t+=timedelta(minutes=30) if n%7 else timedelta(hours=5)
 b=json.loads((T/'data/book.json').read_text()); qs=[o for o in b['orders'] if o.get('fill')]
 assert all(s['cash']>-1 for s in b['sleeves'].values()),b['sleeves']; assert len({o['id'] for o in b['orders']})==len(b['orders'])
-print('실행',n,'체결',len(qs),'분기',b['quarter'],'최종',round(v['total']),'기준',v['bench']); 
+assert b['diary'] and len(b['diary'])>90 and any('샀어요' in x['text'] for x in b['diary'].values()) and any('팔았어요' in x['text'] for x in b['diary'].values()); print([x['text'] for x in b['diary'].values() if '팔았어요' in x['text']][0]); print('실행',n,'체결',len(qs),'분기',b['quarter'],'최종',round(v['total']),'기준',v['bench']); 
 plan=json.loads((T/'data/plan.json').read_text()); plan['sleeves']=plan['sleeves'][:2]; (T/'data/plan.json').write_text(json.dumps(plan))
 for i in range(200):
     t+=timedelta(hours=3)

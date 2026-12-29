@@ -3,7 +3,8 @@
 이승전 님이 맡긴 가상 자금 3,000만 원 모의투자. 이 저장소는 공개라서 키움 키, 계좌번호, 실제 보유 내역 같은 개인 정보를 절대 넣지 않는다. 증권사 연결이나 실제 주문 기능도 만들지 않는다.
 
 - `data/plan.json` 전략과 숫자(사람이 읽는 설명 포함). 바꾸려면 이 파일을 고친다. 예전 strategy는 `history` 맨 앞으로 옮기고, 새 strategy에 새 id와 at(한국시간)을 넣는다.
-- `data/notes.json` 운용 일지. 뒤에 더하기만 한다. {"id","at","text"}
+- `data/notes.json` Claude가 쓰는 운용 일지(주간 점검, 전략 변경). 뒤에 더하기만 한다. {"id","at","text"}
+- 날마다의 매매 일지는 `bot/run.py`의 diary()가 자동으로 써서 book.json의 diary에 넣는다.
 - `data/book.json`, `data/state.json`, `README.md` 프로그램이 쓴다. 손으로 고치지 않는다. 지난 거래를 고치거나 지우지 않는다.
 - `bot/core.py` 신호, 체결, 분할과 배당. `bot/run.py` 한 번 실행. `bot/test.py` 고치면 반드시 돌린다 (`python3 bot/test.py`가 "BOT OK").
 - `research/` 과거 시험. `research/*.py`나 `bot/core.py`를 올리면 GitHub가 `replay.py`를 돌려 `research/replay.txt`에 결과를 남긴다. 가격 원본은 저장소에 넣지 않는다.
