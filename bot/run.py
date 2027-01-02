@@ -26,6 +26,19 @@ def trading_day(now):
     return f"{d:%Y%m%d}"
 
 
+def steady(state, book, now):
+    """가격 자료에서 마지막 날 값이 오전에 잠깐 빠질 때가 있어요. 전에 받아 둔 그날 값이 있으면 나흘까지만 채워 써요."""
+    saved, limit = state.setdefault("last", {}), f"{now - timedelta(days=4):%Y%m%d}"
+    for c, b in book.items():
+        old = saved.get(c)
+        # 그 뒤에 분할이나 배당이 있었으면 예전 값과 기준이 달라서 채우지 않아요
+        if old and old[0] >= limit and all(r[0] != old[0] for r in b["rows"]) and not any(d > old[0] for d in [*b["splits"], *b["divs"]]):
+            b["rows"] = sorted([*b["rows"], tuple(old)])
+        done = [r for r in b["rows"][-5:] if core.finished(r[0], now, core.market(c)) and datetime.strptime(r[0], "%Y%m%d").weekday() < 5]   # 장이 끝난 평일의 값만 받아 둬요
+        if done:
+            saved[c] = list(done[-1])
+
+
 def diary(state, plan, day, book, parts, total, marks):
     """그날의 매매 일지. 장이 열려 있는 동안에는 같은 날의 일지를 새로 쓰고, 날이 바뀌면 다시 고치지 않아요."""
     if not any(book[c]["rows"][-1][0] == day or any(r[0] == day for r in book[c]["rows"][-5:]) for c in ("QQQ", core.PARK)):
@@ -74,6 +87,7 @@ def main(fetch=core.fetch, now=None):
         write("state.json", view)
         print(errors)
         return view
+    steady(state, book, now)
     today = f"{core.local(now, 'US'):%Y%m%d}"
     core.interest(state, book, now)
     core.corporate(state, book, today)
@@ -92,8 +106,8 @@ def main(fetch=core.fetch, now=None):
     total, cash = sum(parts.values()), sum(sl["cash"] for sl in state["sleeves"].values())
     state["peak"] = max(state["peak"], total)
     state["mdd"] = min(state["mdd"], total / state["peak"] - 1)
-    daily = state.setdefault("daily", {})
-    daily[trading_day(now)] = {"v": round(total), "s": {k: round(v) for k, v in parts.items()}}
+    daily, day = state.setdefault("daily", {}), trading_day(now)
+    daily[day] = {"v": round(total), "s": {k: round(v) for k, v in parts.items()}}
     ticks = state.setdefault("ticks", [])
     ticks.append([now.astimezone(core.KST).strftime("%Y-%m-%dT%H:%M"), round(total)])
     state["ticks"] = ticks[-600:]
@@ -107,11 +121,15 @@ def main(fetch=core.fetch, now=None):
         zero = base[1] * base[3] / base[2] * core.fx_on(book, base[0])
 
         def at(d):
-            r = core.price_on(book, code, d, "close")
-            return state["seed"] * r[3] * core.fx_on(book, d) / zero if d >= base[0] and r else state["seed"]
+            kept = daily.get(d, {}).get("b", {}).get(code)
+            if d != day and kept:
+                return kept   # 지난날은 그날 평가금액과 같은 순간에 계산해 둔 값을 써요
+            r, rate = (rows[-1], fx) if d == day else (core.price_on(book, code, d, "close"), core.fx_on(book, d))   # 오늘은 평가금액과 같은 가격, 같은 환율로 계산해요
+            return state["seed"] * r[3] * rate / zero if d >= base[0] and r else state["seed"]
         return at
     marks = {c: bench(c) for c in ("SPY", "QQQ")}
-    diary(state, plan, trading_day(now), book, parts, total, marks)
+    daily[day]["b"] = {c: round(marks[c](day)) for c in marks}
+    diary(state, plan, day, book, parts, total, marks)
     notes = sorted(read("notes.json", []) + list(state.get("diary", {}).values())[-120:], key=lambda n: n["at"], reverse=True)
     series = [{"d": d, "v": daily[d]["v"], **{c: round(marks[c](d)) for c in marks}} for d in sorted(daily)]
     positions = []
@@ -124,7 +142,7 @@ def main(fetch=core.fetch, now=None):
             positions.append({"code": c, "name": names.get(c, c), "qty": round(qty, 4), "price": px[c], "avg": cost / qty / rate, "value": v, "gain": v - cost, "rate": v / cost - 1, "weight": v / total * 100})
     sold = [o for o in state["orders"] if o["side"] == "sell" and (o.get("fill") or {}).get("qty")]
     view = {"seed": state["seed"], "start": state["start"], "total": total, "rate": total / state["seed"] - 1, "cash": cash, "cash_weight": cash / total * 100, "realized": state["realized"], "fees": state["fees"],
-            "dividends": state["dividends"], "interest": state.get("interest", 0.0), "mdd": state["mdd"], "win": [sum(o["fill"]["gain"] > 0 for o in sold), len(sold)], "bench": {c: marks[c](trading_day(now)) / state["seed"] - 1 for c in marks},
+            "dividends": state["dividends"], "interest": state.get("interest", 0.0), "mdd": state["mdd"], "win": [sum(o["fill"]["gain"] > 0 for o in sold), len(sold)], "bench": {c: marks[c](day) / state["seed"] - 1 for c in marks},
             "series": series, "ticks": state["ticks"], "positions": sorted(positions, key=lambda p: -p["value"]), "orders": list(reversed(state["orders"][-400:])),
             "sleeves": [{"id": s["id"], "name": s["name"], "weight": s["weight"] * 100, "value": parts.get(s["id"], 0), "now": state["sleeves"][s["id"]]["memo"].get("why", ""), "day": state["sleeves"][s["id"]]["memo"].get("day"),
                          "held": [names.get(c, c) for c in state["sleeves"][s["id"]]["pos"]]} for s in plan["sleeves"]],

@@ -34,4 +34,27 @@ plan=json.loads((T/'data/plan.json').read_text()); plan['sleeves']=plan['sleeves
 for i in range(200):
     t+=timedelta(hours=3)
     if t.weekday()<5: NOW[0]=t; w=run.main(fetch,t)
-b=json.loads((T/'data/book.json').read_text()); assert 'kospi' not in b['sleeves']; assert abs(w['total']/v['total']-1)<.3; print('전략 빼기 OK',round(w['total'])); print((T/'README.md').read_text()[:900]); print('BOT OK')
+b=json.loads((T/'data/book.json').read_text()); assert 'kospi' not in b['sleeves']; assert abs(w['total']/v['total']-1)<.3; print('전략 빼기 OK',round(w['total'])); print((T/'README.md').read_text()[:900])
+
+# 오전에 마지막 날 값이 빠진 자료로 돌려도 온전한 자료로 돌린 것과 같아야 해요. 주말에는 환율이 그날 날짜로 따로 들어와요.
+def sim(bad):
+    S=Path(tempfile.mkdtemp()); (S/'data').mkdir(); shutil.copy(Path(__file__).parent.parent/'data/plan.json',S/'data'); run.DATA=S/'data'; out=[]; old={}
+    def get(c,y):
+        b=fetch(c,y); n=NOW[0]
+        if c=='KRW=X' and n.weekday()>4: b['rows'].append((f'{n:%Y%m%d}',*[b['rows'][-1][2]*1.005]*3))
+        if bad and n.hour in (1,2): b['rows'].remove([r for r in b['rows'] if core.finished(r[0],n,core.market(c)) and r[0] in days][-1])
+        return b
+    t=datetime(2026,12,24,17,0,tzinfo=timezone.utc)
+    while t<datetime(2027,2,10,tzinfo=timezone.utc):
+        NOW[0]=t; v=run.main(get,t); out.append((v['total'],v['bench'],v['mdd']))
+        book=json.loads((S/'data/book.json').read_text()); q=get('QQQ',1)['rows']; f=get('KRW=X',1)['rows'][-1][2]
+        us=[p for p in v['positions'] if core.market(p['code'])=='US']
+        if us and not bad:   # 평가금액과 지수가 같은 환율을 쓰는지
+            p=us[0]; assert abs(p['value']/p['qty']/p['price']/f-1)<1e-9
+            b0=next(r for r in q if r[0]>='20261225'); g=core.fx_on({'KRW=X':get('KRW=X',1)},b0[0]); assert abs((1+v['bench']['QQQ'])/(q[-1][2]*f/(b0[1]*g))-1)<1e-9,(t,v['bench'])
+        for x in v['series'][:-1]: assert old.setdefault(x['d'],x)==x,(t,old[x['d']],x)   # 지난날의 기록은 바뀌지 않아요
+        t+=timedelta(hours=1)
+    return out,book['orders'],book['daily']
+import contextlib,io
+with contextlib.redirect_stdout(io.StringIO()): good,bad=sim(False),sim(True)
+assert good==bad,next((i,a,b) for i,(a,b) in enumerate(zip(good[0],bad[0])) if a!=b); print('빠진 값 채우기 OK',len(good[0])); print('BOT OK')
